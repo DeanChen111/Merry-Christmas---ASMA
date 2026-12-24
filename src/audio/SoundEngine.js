@@ -62,6 +62,7 @@ export class SoundEngine {
     this._trackAudioPending = false;
     this._trackAudioPendingFromGesture = false;
     this._trackAudioPendingPromise = null;
+    this._primingTrackAudio = false;
     this._reusedDomAudio = false;
     this._fireworksDuckActive = false;
     this._duckSynthGain = 0.36;
@@ -461,7 +462,13 @@ export class SoundEngine {
       };
       el.addEventListener?.('playing', () => {
         clearStall();
-        if (this.enabled && !this.suspendedByPage && this._shouldUseAudioTrack(this.currentTrack)) {
+        if (
+          this.enabled &&
+          this.readyToPlay &&
+          !this.suspendedByPage &&
+          !this._primingTrackAudio &&
+          this._shouldUseAudioTrack(this.currentTrack)
+        ) {
           this._trackAudioPlaying = true;
           this._emitChange();
         }
@@ -479,6 +486,7 @@ export class SoundEngine {
         this._audioTrackFailed.add(failedUrl);
         this._trackAudioPending = false;
         this._trackAudioPendingPromise = null;
+        this._primingTrackAudio = false;
         if (this._trackAudioPlaying) {
           this._trackAudioPlaying = false;
           if (this._getTrackAudioUrls(this.currentTrack).length > 0) {
@@ -500,40 +508,60 @@ export class SoundEngine {
   }
 
   _primeTrackAudio(track) {
+    if (this._primingTrackAudio) return;
     const url = this._getTrackAudioUrls(track)[0];
     if (!url) return;
+    let el = null;
+    let primeSeq = this._audioPlaySeq;
+    const restore = () => {
+      if (!el) return;
+      el.muted = false;
+      el.volume = this._fireworksDuckActive ? this._duckAudioVolume : this._trackBaseVolume;
+    };
     try {
-      const el = this._ensureTrackAudio(url);
-      const primeSeq = ++this._audioPlaySeq;
+      el = this._ensureTrackAudio(url);
+      this._primingTrackAudio = true;
+      primeSeq = ++this._audioPlaySeq;
       el.muted = true;
+      el.volume = 0;
       const p = el.play?.();
       if (p && typeof p.then === 'function') {
         p.then(
           () => {
-            if (
-              primeSeq === this._audioPlaySeq &&
-              !this._trackAudioPlaying &&
-              !(this.enabled && this.readyToPlay && !this.suspendedByPage)
-            ) {
+            if (primeSeq !== this._audioPlaySeq) return;
+            this._primingTrackAudio = false;
+            if (!this.readyToPlay) {
               try {
                 el.pause?.();
                 el.currentTime = 0;
               } catch {}
             }
-            el.muted = false;
+            restore();
           },
           () => {
-            el.muted = false;
+            if (primeSeq !== this._audioPlaySeq) return;
+            this._primingTrackAudio = false;
+            restore();
           }
         );
       } else {
-        if (primeSeq === this._audioPlaySeq && !this._trackAudioPlaying) {
-          el.pause?.();
-          el.currentTime = 0;
+        if (primeSeq === this._audioPlaySeq) {
+          this._primingTrackAudio = false;
+          if (!this.readyToPlay) {
+            el.pause?.();
+            el.currentTime = 0;
+          }
+          restore();
         }
-        el.muted = false;
       }
-    } catch {}
+    } catch {
+      if (primeSeq === this._audioPlaySeq) {
+        this._primingTrackAudio = false;
+        try {
+          restore();
+        } catch {}
+      }
+    }
   }
 
   _startAudioTrack(track, { fromGesture = false } = {}) {
@@ -684,6 +712,7 @@ export class SoundEngine {
     this._trackAudioPending = false;
     this._trackAudioPendingFromGesture = false;
     this._trackAudioPendingPromise = null;
+    this._primingTrackAudio = false;
     if (this._trackAudio && (wasAudioPlaying || resetTime)) {
       try {
         this._trackAudio.pause?.();
@@ -948,6 +977,7 @@ export class SoundEngine {
     this._trackAudio = null;
     this._trackAudioUrl = '';
     this._trackAudioBound = false;
+    this._primingTrackAudio = false;
     this._reusedDomAudio = false;
     this._iosHtmlAudio = null;
     globalThis.clearTimeout(this._preloadTimer);

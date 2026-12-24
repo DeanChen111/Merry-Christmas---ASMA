@@ -931,3 +931,72 @@ test('Android WeChat back-to-back tap events do not abort an in-flight audio.pla
   assert.equal(created[0].paused, false);
   assert.equal(engine.isPlaying, true);
 });
+
+test('deferStart silent priming ignores early playing event and stays silent until markSceneReady()', async (t) => {
+  const log = { instances: [], oscillators: [], filters: [], buffersStarted: 0, resumes: 0, suspends: 0 };
+  globalThis.AudioContext = createFakeAudioContextClass(log);
+
+  const created = [];
+  const pauseSnapshots = [];
+  const playingSnapshots = [];
+  globalThis.Audio = class RealOrderAudio {
+    constructor(src) {
+      this.src = src;
+      this.loop = false;
+      this.preload = '';
+      this.playsInline = false;
+      this.muted = false;
+      this.volume = 1;
+      this.currentTime = 0;
+      this.paused = true;
+      this.playCalls = 0;
+      this.pauseCalls = 0;
+      this.listeners = new Map();
+      created.push(this);
+    }
+    setAttribute() {}
+    addEventListener(type, fn) {
+      this.listeners.set(type, fn);
+    }
+    load() {}
+    play() {
+      this.playCalls++;
+      this.paused = false;
+      playingSnapshots.push({ muted: this.muted, volume: this.volume });
+      // Browsers fire 'playing' before play() promise resolves
+      this.listeners.get('playing')?.();
+      return Promise.resolve();
+    }
+    pause() {
+      this.pauseCalls++;
+      pauseSnapshots.push({ muted: this.muted, volume: this.volume });
+      this.paused = true;
+    }
+  };
+  t.after(() => {
+    delete globalThis.AudioContext;
+    delete globalThis.Audio;
+  });
+
+  const engine = new SoundEngine({ deferStart: true });
+  t.after(() => engine.dispose());
+
+  const playingEarly = await engine.unlock({ fromGesture: true });
+  await Promise.resolve();
+  assert.equal(playingEarly, false);
+  assert.equal(engine.isPlaying, false);
+  assert.equal(created[0].paused, true);
+  assert.equal(created[0].currentTime, 0);
+  assert.equal(created[0].muted, false);
+  assert.equal(created[0].volume, 0.82);
+  // First play() was strictly muted and volume 0, and pause() ran before unmuting
+  assert.deepEqual(playingSnapshots[0], { muted: true, volume: 0 });
+  assert.deepEqual(pauseSnapshots[0], { muted: true, volume: 0 });
+
+  engine.markSceneReady();
+  await Promise.resolve();
+  assert.equal(engine.isPlaying, true);
+  assert.equal(created[0].paused, false);
+  assert.equal(created[0].muted, false);
+  assert.equal(created[0].volume, 0.82);
+});

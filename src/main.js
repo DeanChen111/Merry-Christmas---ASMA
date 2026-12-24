@@ -58,15 +58,14 @@ async function start() {
     window.addEventListener(evt, tryUnlockAudio, { capture: true, passive: true });
   }
   const unlockInWeChat = () => {
+    if (!sound.readyToPlay) return;
     if (typeof window.WeixinJSBridge?.invoke === 'function') {
       window.WeixinJSBridge.invoke('getNetworkType', {}, () => sound.unlock({ fromGesture: true }));
     } else {
       sound.unlock({ fromGesture: true });
     }
   };
-  if (typeof window.WeixinJSBridge?.invoke === 'function') {
-    unlockInWeChat();
-  } else {
+  if (typeof window.WeixinJSBridge?.invoke !== 'function') {
     document.addEventListener('WeixinJSBridgeReady', unlockInWeChat, { once: true });
   }
   document.addEventListener('visibilitychange', () => sound.setPageHidden(document.hidden));
