@@ -33,6 +33,8 @@ function createSupportNoticeSection() {
     '。感谢您的支持。',
   );
 
+  const retention = element('p', '分享二维码在三天及以上可能会被清除，如被清除你可再次重新上传照片。');
+
   const qr = element('img', '', 'tree-share-support-qr');
   qr.src = SUPPORT_QR_URL;
   qr.alt = '支付宝赞赏二维码';
@@ -44,6 +46,7 @@ function createSupportNoticeSection() {
     usage,
     support,
     tip,
+    retention,
     qr,
   );
   return supportSection;
