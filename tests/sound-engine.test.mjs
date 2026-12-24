@@ -109,19 +109,21 @@ function createFakeAudioContextClass(log) {
   };
 }
 
-test('CHRISTMAS_TRACKS defines the 3 switchable tracks with exact tempos, sleighBell flags, and aligned bars', () => {
-  assert.equal(CHRISTMAS_TRACKS.length, 3);
+test('CHRISTMAS_TRACKS defines the 4 switchable tracks with exact tempos, sleighBell flags, and aligned bars', () => {
+  assert.equal(CHRISTMAS_TRACKS.length, 4);
   assert.deepEqual(
     CHRISTMAS_TRACKS.map((t) => [t.tempoMs, t.sleighBell]),
     [
+      [275, true],
       [250, true],
       [360, false],
       [265, true],
     ]
   );
-  assert.match(CHRISTMAS_TRACKS[0].name, /Jingle Bells Pop/);
-  assert.match(CHRISTMAS_TRACKS[1].name, /Silent Night Starlight/);
-  assert.match(CHRISTMAS_TRACKS[2].name, /We Wish You Swing/);
+  assert.match(CHRISTMAS_TRACKS[0].name, /Last Christmas/);
+  assert.match(CHRISTMAS_TRACKS[1].name, /Jingle Bells Pop/);
+  assert.match(CHRISTMAS_TRACKS[2].name, /Silent Night Starlight/);
+  assert.match(CHRISTMAS_TRACKS[3].name, /We Wish You Swing/);
 
   for (const track of CHRISTMAS_TRACKS) {
     assert.equal(track.melody.length % 8, 0);
@@ -151,35 +153,48 @@ test('SoundEngine schedules bell melody, warm pad + bass every 8 steps, 5800Hz s
   const unlocked = await engine.unlock();
   assert.equal(unlocked, true);
   assert.equal(engine.isPlaying, true);
-  assert.equal(engine.currentTrack.tempoMs, 250);
+  assert.equal(engine.currentTrack.tempoMs, 275);
+  assert.equal(engine.currentTrack.sleighBell, true);
+  assert.match(engine.currentTrack.name, /Last Christmas/);
 
   // Step 0: melody (2 osc) + warm pad (3 triangle osc) + bass (2 osc) + sleigh shaker (1 noise)
   assert.equal(log.oscillators.length, 7);
   assert.equal(log.buffersStarted, 1);
   assert.ok(log.filters.some((f) => f.type === 'highpass' && f.frequency.value === 5800));
 
-  // Step 1 (250ms): melody = 0 rest, odd step -> no shaker
-  t.mock.timers.tick(250);
+  // Step 1 (275ms): melody = 0 rest, odd step -> no shaker
+  t.mock.timers.tick(275);
   assert.equal(log.buffersStarted, 1);
 
-  // Step 2 (500ms): melody note (2 osc) + even step sleigh shaker (+1 noise)
-  t.mock.timers.tick(250);
+  // Step 2 (550ms): melody = 0 rest, even step -> sleigh shaker (+1 noise)
+  t.mock.timers.tick(275);
+  assert.equal(log.buffersStarted, 2);
+  assert.equal(log.oscillators.length, 7);
+
+  // Step 3 (825ms): melody note (2 osc), odd step -> no shaker
+  t.mock.timers.tick(275);
   assert.equal(log.buffersStarted, 2);
   assert.equal(log.oscillators.length, 9);
 
-  // Switch to Silent Night Starlight (360ms, sleighBell: false)
+  // Switch to Jingle Bells Pop (250ms, sleighBell: true)
   const track2 = await engine.nextTrack();
-  assert.equal(track2.tempoMs, 360);
-  assert.equal(track2.sleighBell, false);
-  const bufBeforeTrack2Step2 = log.buffersStarted;
+  assert.equal(track2.tempoMs, 250);
+  assert.equal(track2.sleighBell, true);
+  assert.equal(log.buffersStarted, 3);
+
+  // Switch to Silent Night Starlight (360ms, sleighBell: false)
+  const track3 = await engine.nextTrack();
+  assert.equal(track3.tempoMs, 360);
+  assert.equal(track3.sleighBell, false);
+  const bufBeforeTrack3Step2 = log.buffersStarted;
   t.mock.timers.tick(720); // steps 1 & 2
-  assert.equal(log.buffersStarted, bufBeforeTrack2Step2);
+  assert.equal(log.buffersStarted, bufBeforeTrack3Step2);
 
   // Switch to We Wish You Swing (265ms, sleighBell: true)
-  const track3 = await engine.nextTrack();
-  assert.equal(track3.tempoMs, 265);
-  assert.equal(track3.sleighBell, true);
-  assert.equal(log.buffersStarted, bufBeforeTrack2Step2 + 1);
+  const track4 = await engine.nextTrack();
+  assert.equal(track4.tempoMs, 265);
+  assert.equal(track4.sleighBell, true);
+  assert.equal(log.buffersStarted, bufBeforeTrack3Step2 + 1);
 });
 
 test('SoundEngine defaults to enabled on load and unified toggle controls both music and all 5 SFX', async (t) => {
@@ -527,11 +542,16 @@ test('iOS unlock configures playback audioSession, resumes interrupted state, an
     constructor(src) {
       this.src = src;
       this.playsInline = false;
+      this.loop = false;
+      this.volume = 1;
+      this.currentTime = 0;
       this.attrs = {};
     }
     setAttribute(k, v) {
       this.attrs[k] = v;
     }
+    addEventListener() {}
+    pause() {}
     play() {
       htmlPlays.push(this);
       return Promise.resolve();
@@ -545,8 +565,107 @@ test('iOS unlock configures playback audioSession, resumes interrupted state, an
   t.after(() => engineB.dispose());
 
   assert.equal(await engineB.unlock({ fromGesture: true }), true);
-  assert.equal(htmlPlays.length, 1);
-  assert.equal(htmlPlays[0].playsInline, true);
-  assert.match(htmlPlays[0].src, /^data:audio\/wav;base64,/);
+  assert.ok(htmlPlays.length >= 2);
+  const silentWavPlay = htmlPlays.find((el) => /^data:audio\/wav;base64,/.test(el.src));
+  const mp3Play = htmlPlays.find((el) => el.src === './audio/last-christmas.mp3');
+  assert.ok(silentWavPlay);
+  assert.equal(silentWavPlay.playsInline, true);
+  assert.ok(mp3Play);
+  assert.equal(mp3Play.playsInline, true);
+  assert.equal(mp3Play.loop, true);
   assert.equal(engineB.isPlaying, true);
+});
+
+test('SoundEngine streams default Last Christmas MP3, handles pause/resume/duck/switch, and retries after NotAllowedError', async (t) => {
+  const log = { instances: [], oscillators: [], filters: [], buffersStarted: 0, resumes: 0, suspends: 0 };
+  globalThis.AudioContext = createFakeAudioContextClass(log);
+
+  let rejectNextPlay = true;
+  const created = [];
+  globalThis.Audio = class FakeTrackAudio {
+    constructor(src) {
+      this.src = src;
+      this.loop = false;
+      this.preload = '';
+      this.playsInline = false;
+      this.muted = false;
+      this.volume = 1;
+      this.currentTime = 0;
+      this.playCalls = 0;
+      this.pauseCalls = 0;
+      this.listeners = new Map();
+      created.push(this);
+    }
+    setAttribute() {}
+    addEventListener(type, fn) {
+      this.listeners.set(type, fn);
+    }
+    play() {
+      this.playCalls++;
+      if (rejectNextPlay) {
+        rejectNextPlay = false;
+        const err = new Error('Blocked');
+        err.name = 'NotAllowedError';
+        return Promise.reject(err);
+      }
+      return Promise.resolve();
+    }
+    pause() {
+      this.pauseCalls++;
+    }
+  };
+  t.after(() => {
+    delete globalThis.AudioContext;
+    delete globalThis.Audio;
+  });
+
+  const engine = new SoundEngine();
+  t.after(() => engine.dispose());
+
+  // First autoplay attempt blocked -> stays pending unlock
+  assert.equal(await engine.unlock({ fromGesture: false }), false);
+  assert.equal(engine.isPlaying, false);
+  assert.equal(engine.isPendingUnlock, true);
+  assert.equal(created.length, 1);
+  assert.equal(created[0].src, './audio/last-christmas.mp3');
+  assert.equal(created[0].loop, true);
+  assert.equal(created[0].playsInline, true);
+
+  // User gesture succeeds and starts MP3
+  assert.equal(await engine.unlock({ fromGesture: true }), true);
+  assert.equal(engine.isPlaying, true);
+  assert.equal(engine.isPendingUnlock, false);
+  assert.equal(created[0].playCalls, 2);
+
+  // Simulate playback progress; toggle off pauses without resetting currentTime
+  created[0].currentTime = 42.5;
+  assert.equal(await engine.toggle(), false);
+  assert.equal(created[0].pauseCalls, 1);
+  assert.equal(created[0].currentTime, 42.5);
+  assert.equal(await engine.toggle(), true);
+  assert.equal(created[0].currentTime, 42.5);
+
+  // Page hidden pauses, page visible resumes
+  await engine.setPageHidden(true);
+  assert.equal(engine.isPlaying, false);
+  assert.equal(created[0].pauseCalls, 2);
+  await engine.setPageHidden(false);
+  assert.equal(engine.isPlaying, true);
+  assert.equal(created[0].currentTime, 42.5);
+
+  // Switching to synth track pauses and resets MP3 currentTime
+  const next = await engine.nextTrack();
+  assert.match(next.name, /Jingle Bells Pop/);
+  assert.equal(created[0].currentTime, 0);
+  assert.ok(engine.musicTimer !== 0);
+  assert.equal(engine.isPlaying, true);
+
+  // Cycle back to Last Christmas MP3
+  await engine.nextTrack();
+  await engine.nextTrack();
+  const back = await engine.nextTrack();
+  assert.match(back.name, /Last Christmas/);
+  assert.equal(engine.musicTimer, 0);
+  assert.equal(engine.isPlaying, true);
+  assert.ok(created[0].playCalls >= 5);
 });
