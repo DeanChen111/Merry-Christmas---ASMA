@@ -5,8 +5,8 @@ import { renderTreeSharePoster } from './TreeSharePoster.js';
 
 const SHARER_NAME_KEY = 'galaxy_tree_sharer_name';
 const SUPPORT_QR_URL = './images/support-alipay.jpg';
-const UPLOAD_QR_DURATION_MS = 5000;
-const UPLOAD_NOTICE_DURATION_MS = 4000;
+const UPLOAD_QR_DURATION_MS = 6000;
+const UPLOAD_NOTICE_DURATION_MS = 6000;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
