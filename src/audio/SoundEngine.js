@@ -58,6 +58,9 @@ export class SoundEngine {
     this._audioTrackFailed = new Set();
     this._audioPlaySeq = 0;
     this._audioStallTimer = 0;
+    this._fireworksDuckActive = false;
+    this._duckSynthGain = 0.36;
+    this._duckAudioVolume = 0.28;
 
     if (this.enabled && !this._isIOS() && this._shouldUseAudioTrack(this.currentTrack)) {
       try {
@@ -165,7 +168,7 @@ export class SoundEngine {
       this.masterGain.connect(ctx.destination);
 
       this.musicGain = ctx.createGain();
-      this.musicGain.gain.value = 0.9;
+      this.musicGain.gain.value = this._fireworksDuckActive ? this._duckSynthGain : 0.9;
       this.musicGain.connect(this.masterGain);
 
       const sfxOut = typeof ctx.createDynamicsCompressor === 'function'
@@ -263,21 +266,46 @@ export class SoundEngine {
     return true;
   }
 
-  _duckMusic(durationSec = 2.4) {
+  setFireworksActive(active) {
+    const next = Boolean(active);
+    if (this._fireworksDuckActive === next) return;
+    this._fireworksDuckActive = next;
+    globalThis.clearTimeout(this._duckRestoreTimer);
+    this._duckRestoreTimer = 0;
+
+    if (this._trackAudio) {
+      try {
+        this._trackAudio.volume = next ? this._duckAudioVolume : this._trackBaseVolume;
+      } catch {}
+    }
     if (this.ctx && this.musicGain) {
       const now = this.ctx.currentTime;
       this.musicGain.gain.cancelScheduledValues(now);
       this.musicGain.gain.setValueAtTime(this.musicGain.gain.value, now);
-      this.musicGain.gain.linearRampToValueAtTime(0.48, now + 0.14);
+      this.musicGain.gain.linearRampToValueAtTime(
+        next ? this._duckSynthGain : 0.9,
+        now + (next ? 0.18 : 0.9)
+      );
+    }
+  }
+
+  _duckMusic(durationSec = 2.4) {
+    if (this._fireworksDuckActive) return;
+    if (this.ctx && this.musicGain) {
+      const now = this.ctx.currentTime;
+      this.musicGain.gain.cancelScheduledValues(now);
+      this.musicGain.gain.setValueAtTime(this.musicGain.gain.value, now);
+      this.musicGain.gain.linearRampToValueAtTime(this._duckSynthGain, now + 0.14);
     }
     if (this._trackAudio) {
       try {
-        this._trackAudio.volume = 0.42;
+        this._trackAudio.volume = this._duckAudioVolume;
       } catch {}
     }
 
     globalThis.clearTimeout(this._duckRestoreTimer);
     this._duckRestoreTimer = globalThis.setTimeout(() => {
+      if (this._fireworksDuckActive) return;
       if (this._trackAudio) {
         try {
           this._trackAudio.volume = this._trackBaseVolume;
@@ -419,7 +447,7 @@ export class SoundEngine {
     el.loop = true;
     el.preload = 'auto';
     el.playsInline = true;
-    el.volume = this._trackBaseVolume;
+    el.volume = this._fireworksDuckActive ? this._duckAudioVolume : this._trackBaseVolume;
     el.setAttribute?.('playsinline', '');
     el.setAttribute?.('webkit-playsinline', '');
     const clearStall = () => {
@@ -487,7 +515,7 @@ export class SoundEngine {
     const seq = ++this._audioPlaySeq;
     try {
       el.muted = false;
-      el.volume = this._trackBaseVolume;
+      el.volume = this._fireworksDuckActive ? this._duckAudioVolume : this._trackBaseVolume;
       const playPromise = el.play?.();
       this._trackAudioPlaying = true;
       this._clearAudioStallTimer();
@@ -842,6 +870,7 @@ export class SoundEngine {
   }
 
   dispose() {
+    this._fireworksDuckActive = false;
     this.stopMusicPlayback({ resetTime: true });
     this._trackAudio = null;
     this._trackAudioUrl = '';

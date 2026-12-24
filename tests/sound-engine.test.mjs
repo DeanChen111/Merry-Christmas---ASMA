@@ -723,3 +723,61 @@ test('SoundEngine falls back from jsDelivr CDN to fastly mirror, local GitHub Pa
   assert.ok(engine.musicTimer !== 0);
   assert.equal(engine.isPlaying, true);
 });
+
+test('setFireworksActive holds both MP3 and synth music at a steady low volume until the show ends', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const log = { instances: [], oscillators: [], filters: [], buffersStarted: 0, resumes: 0, suspends: 0 };
+  globalThis.AudioContext = createFakeAudioContextClass(log);
+
+  const created = [];
+  globalThis.Audio = class FakeTrackAudio {
+    constructor(src) {
+      this.src = src;
+      this.loop = false;
+      this.preload = '';
+      this.playsInline = false;
+      this.muted = false;
+      this.volume = 1;
+      this.currentTime = 0;
+      this.listeners = new Map();
+      created.push(this);
+    }
+    setAttribute() {}
+    addEventListener(type, fn) {
+      this.listeners.set(type, fn);
+    }
+    load() {}
+    play() {
+      return Promise.resolve();
+    }
+    pause() {}
+  };
+  t.after(() => {
+    delete globalThis.AudioContext;
+    delete globalThis.Audio;
+  });
+
+  const engine = new SoundEngine();
+  t.after(() => engine.dispose());
+  await engine.unlock({ fromGesture: true });
+
+  // Normal level before fireworks
+  assert.equal(created[0].volume, 0.82);
+  assert.equal(engine.musicGain.gain.value, 0.9);
+
+  // Fireworks show starts: lowers steadily without auto-restore timer
+  engine.setFireworksActive(true);
+  assert.equal(created[0].volume, 0.28);
+  assert.equal(engine.musicGain.gain.value, 0.36);
+
+  // Individual burst ducking during the show must not cause pumping or restore volume
+  engine._duckMusic(1.5);
+  t.mock.timers.tick(5000);
+  assert.equal(created[0].volume, 0.28);
+  assert.equal(engine.musicGain.gain.value, 0.36);
+
+  // Fireworks show ends: restores smoothly to normal levels
+  engine.setFireworksActive(false);
+  assert.equal(created[0].volume, 0.82);
+  assert.equal(engine.musicGain.gain.value, 0.9);
+});

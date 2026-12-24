@@ -89,6 +89,7 @@ export class Controls {
       (type, detail) => this.sound?.playFireworkEvent(type, detail)
     );
     this.plainFireworksActive = false;
+    this._finaleFireworksActive = false;
     this._fontPreloadKey = '';
     this._fontPreloadPromise = null;
 
@@ -266,8 +267,18 @@ export class Controls {
     });
   }
 
+  _syncFireworksAudioDuck() {
+    this.sound?.setFireworksActive(
+      Boolean(this._finaleFireworksActive || this.experience.photoFireworks.playing)
+    );
+  }
+
   cancelIntroPoetry() {
-    if (!this.plainFireworksActive) this.finale.cancel();
+    if (!this.plainFireworksActive) {
+      this.finale.cancel();
+      this._finaleFireworksActive = false;
+      this._syncFireworksAudioDuck();
+    }
     if (!this.experience.fireworkCountdown) this.experience.cancelCountdown();
     this._clearIntroPoetry();
     this._setOpeningPlaying(false);
@@ -387,8 +398,12 @@ export class Controls {
             return;
           }
         }
+        this._finaleFireworksActive = true;
+        this._syncFireworksAudioDuck();
         this.finale.play(this.blessing, () => {
           if (this.experience.mode === 'TREE') this.experience.startPhotoFireworks();
+          this._finaleFireworksActive = false;
+          this._syncFireworksAudioDuck();
           this._setOpeningPlaying(false);
         });
       }, 3000);
@@ -526,6 +541,7 @@ export class Controls {
       this.plainFireworksActive = false;
       this.finale.cancel();
     }
+    this._syncFireworksAudioDuck();
     if (failed) {
       this.openPhotoModal();
       this._setPhotoModalStatus('这些照片暂时无法读取，烟花秀没有播放。');
