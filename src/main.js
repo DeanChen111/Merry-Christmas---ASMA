@@ -54,12 +54,18 @@ async function start() {
     if (e.target?.closest?.('#btn-sound, #btn-music-next')) return;
     sound.unlock({ fromGesture: true });
   };
-  for (const evt of ['pointerdown', 'mousedown', 'touchstart', 'touchend', 'click', 'keydown']) {
+  for (const evt of ['touchend', 'click', 'keydown']) {
     window.addEventListener(evt, tryUnlockAudio, { capture: true, passive: true });
   }
-  const unlockInWeChat = () => sound.unlock({ fromGesture: true });
+  const unlockInWeChat = () => {
+    if (typeof window.WeixinJSBridge?.invoke === 'function') {
+      window.WeixinJSBridge.invoke('getNetworkType', {}, () => sound.unlock({ fromGesture: true }));
+    } else {
+      sound.unlock({ fromGesture: true });
+    }
+  };
   if (typeof window.WeixinJSBridge?.invoke === 'function') {
-    window.WeixinJSBridge.invoke('getNetworkType', {}, unlockInWeChat);
+    unlockInWeChat();
   } else {
     document.addEventListener('WeixinJSBridgeReady', unlockInWeChat, { once: true });
   }
@@ -89,7 +95,7 @@ async function start() {
       sound.markSceneReady();
       setTimeout(() => {
         if (sound.isPendingUnlock) controls?.showAutoplayHint();
-      }, 180);
+      }, 450);
     },
     onIntroStart: () => {
       document.body.classList.add('intro-pending');

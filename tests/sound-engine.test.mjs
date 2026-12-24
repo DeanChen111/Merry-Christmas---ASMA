@@ -565,17 +565,25 @@ test('iOS unlock configures playback audioSession, resumes interrupted state, an
   t.after(() => engineB.dispose());
 
   assert.equal(await engineB.unlock({ fromGesture: true }), true);
-  assert.ok(htmlPlays.length >= 2);
-  const silentWavPlay = htmlPlays.find((el) => /^data:audio\/wav;base64,/.test(el.src));
+  // MP3 track avoids spawning a second conflicting silent WAV <audio> element
   const mp3Play = htmlPlays.find(
-    (el) => el.src === 'https://cdn.jsdelivr.net/gh/zwxll/galaxy-christmas-tree@main/public/audio/last-christmas-opt.mp3'
+    (el) => el.src === './audio/last-christmas-opt.mp3'
   );
-  assert.ok(silentWavPlay);
-  assert.equal(silentWavPlay.playsInline, true);
+  const silentWavDuringMp3 = htmlPlays.find((el) => /^data:audio\/wav;base64,/.test(el.src));
   assert.ok(mp3Play);
   assert.equal(mp3Play.playsInline, true);
   assert.equal(mp3Play.loop, true);
+  assert.equal(silentWavDuringMp3, undefined);
   assert.equal(engineB.isPlaying, true);
+
+  // Silent WAV priming still works when starting directly on a synth track on older iOS
+  const engineC = new SoundEngine();
+  engineC.currentTrackIdx = 1;
+  t.after(() => engineC.dispose());
+  await engineC.unlock({ fromGesture: true });
+  const silentWavForSynth = htmlPlays.find((el) => /^data:audio\/wav;base64,/.test(el.src));
+  assert.ok(silentWavForSynth);
+  assert.equal(silentWavForSynth.playsInline, true);
 });
 
 test('SoundEngine streams default Last Christmas MP3, handles pause/resume/duck/switch, and retries after NotAllowedError', async (t) => {
@@ -631,7 +639,7 @@ test('SoundEngine streams default Last Christmas MP3, handles pause/resume/duck/
   assert.equal(created.length, 1);
   assert.equal(
     created[0].src,
-    'https://cdn.jsdelivr.net/gh/zwxll/galaxy-christmas-tree@main/public/audio/last-christmas-opt.mp3'
+    './audio/last-christmas-opt.mp3'
   );
   assert.equal(created[0].loop, true);
   assert.equal(created[0].playsInline, true);
@@ -681,8 +689,10 @@ test('SoundEngine falls back from jsDelivr CDN to fastly mirror, local GitHub Pa
   globalThis.AudioContext = createFakeAudioContextClass(log);
 
   const triedUrls = [];
+  let createdCount = 0;
   globalThis.Audio = class FailingTrackAudio {
     constructor(src) {
+      createdCount++;
       this.src = src;
       this.loop = false;
       this.preload = '';
@@ -691,13 +701,14 @@ test('SoundEngine falls back from jsDelivr CDN to fastly mirror, local GitHub Pa
       this.currentTime = 0;
       this.readyState = 0;
       this.listeners = new Map();
-      triedUrls.push(src);
     }
     setAttribute() {}
     addEventListener(type, fn) {
       this.listeners.set(type, fn);
     }
+    load() {}
     play() {
+      triedUrls.push(this.src);
       const err = new Error('Network error');
       err.name = 'NotSupportedError';
       return Promise.reject(err);
@@ -714,10 +725,12 @@ test('SoundEngine falls back from jsDelivr CDN to fastly mirror, local GitHub Pa
 
   await engine.unlock({ fromGesture: true });
 
+  // Reuses the single unlocked <audio> element across all fallback URLs
+  assert.equal(createdCount, 1);
   assert.deepEqual(triedUrls, [
+    './audio/last-christmas-opt.mp3',
     'https://cdn.jsdelivr.net/gh/zwxll/galaxy-christmas-tree@main/public/audio/last-christmas-opt.mp3',
     'https://fastly.jsdelivr.net/gh/zwxll/galaxy-christmas-tree@main/public/audio/last-christmas-opt.mp3',
-    './audio/last-christmas-opt.mp3',
   ]);
   // After all 3 MP3 sources fail, automatically falls back to Web Audio synth
   assert.ok(engine.musicTimer !== 0);
@@ -780,4 +793,141 @@ test('setFireworksActive holds both MP3 and synth music at a steady low volume u
   engine.setFireworksActive(false);
   assert.equal(created[0].volume, 0.82);
   assert.equal(engine.musicGain.gain.value, 0.9);
+});
+
+test('WeChat markSceneReady invokes WeixinJSBridge and retries paused audio on tap', async (t) => {
+  const log = { instances: [], oscillators: [], filters: [], buffersStarted: 0, resumes: 0, suspends: 0 };
+  globalThis.AudioContext = createFakeAudioContextClass(log);
+
+  let bridgeCalls = 0;
+  let allowPlay = false;
+  const created = [];
+  globalThis.Audio = class FakeWeChatAudio {
+    constructor(src) {
+      this.src = src;
+      this.loop = false;
+      this.preload = '';
+      this.playsInline = false;
+      this.muted = false;
+      this.volume = 1;
+      this.currentTime = 0;
+      this.paused = true;
+      this.playCalls = 0;
+      this.listeners = new Map();
+      created.push(this);
+    }
+    setAttribute() {}
+    addEventListener(type, fn) {
+      this.listeners.set(type, fn);
+    }
+    load() {}
+    play() {
+      this.playCalls++;
+      if (!allowPlay) {
+        // Simulates WeChat silently keeping audio paused without throwing
+        this.paused = true;
+        return Promise.resolve();
+      }
+      this.paused = false;
+      return Promise.resolve();
+    }
+    pause() {
+      this.paused = true;
+    }
+  };
+  globalThis.WeixinJSBridge = {
+    invoke(name, _args, cb) {
+      if (name === 'getNetworkType') {
+        bridgeCalls++;
+        setTimeout(() => {
+          allowPlay = true;
+          cb?.();
+        }, 5);
+      }
+    },
+  };
+  t.after(() => {
+    delete globalThis.AudioContext;
+    delete globalThis.Audio;
+    delete globalThis.WeixinJSBridge;
+  });
+
+  const engine = new SoundEngine({ deferStart: true });
+  t.after(() => engine.dispose());
+
+  engine.markSceneReady();
+  // Before WeixinJSBridge callback resolves, silently paused audio must NOT report isPlaying = true
+  assert.equal(engine.isPlaying, false);
+  assert.equal(engine.isPendingUnlock, true);
+  assert.equal(bridgeCalls, 1);
+
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(engine.isPlaying, true);
+  assert.equal(created[0].paused, false);
+  assert.ok(engine.ctx);
+  assert.equal(engine.ctx.state, 'running');
+});
+
+test('Android WeChat back-to-back tap events do not abort an in-flight audio.play()', async (t) => {
+  const log = { instances: [], oscillators: [], filters: [], buffersStarted: 0, resumes: 0, suspends: 0 };
+  globalThis.AudioContext = createFakeAudioContextClass(log);
+
+  let resolvePlay;
+  const created = [];
+  globalThis.Audio = class SlowAndroidWeChatAudio {
+    constructor(src) {
+      this.src = src;
+      this.loop = false;
+      this.preload = '';
+      this.playsInline = false;
+      this.muted = false;
+      this.volume = 1;
+      this.currentTime = 0;
+      this.paused = true;
+      this.playCalls = 0;
+      this.pauseCalls = 0;
+      this.listeners = new Map();
+      created.push(this);
+    }
+    setAttribute() {}
+    addEventListener(type, fn) {
+      this.listeners.set(type, fn);
+    }
+    load() {}
+    play() {
+      this.playCalls++;
+      return new Promise((resolve) => {
+        resolvePlay = () => {
+          this.paused = false;
+          resolve();
+        };
+      });
+    }
+    pause() {
+      this.pauseCalls++;
+      this.paused = true;
+    }
+  };
+  t.after(() => {
+    delete globalThis.AudioContext;
+    delete globalThis.Audio;
+  });
+
+  const engine = new SoundEngine();
+  t.after(() => engine.dispose());
+
+  // Simulate touchend immediately followed by click while play() is still buffering
+  const firstTap = engine.unlock({ fromGesture: true });
+  const secondTap = engine.unlock({ fromGesture: true });
+
+  assert.equal(created[0].playCalls, 1);
+  assert.equal(created[0].pauseCalls, 0);
+
+  resolvePlay();
+  const [r1, r2] = await Promise.all([firstTap, secondTap]);
+  assert.equal(r1, true);
+  assert.equal(r2, true);
+  assert.equal(created[0].pauseCalls, 0);
+  assert.equal(created[0].paused, false);
+  assert.equal(engine.isPlaying, true);
 });

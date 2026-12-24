@@ -4,9 +4,9 @@ export const CHRISTMAS_TRACKS = [
     id: 'lastChristmas',
     name: '❄️ Last Christmas',
     audioUrls: [
+      './audio/last-christmas-opt.mp3',
       'https://cdn.jsdelivr.net/gh/zwxll/galaxy-christmas-tree@main/public/audio/last-christmas-opt.mp3',
       'https://fastly.jsdelivr.net/gh/zwxll/galaxy-christmas-tree@main/public/audio/last-christmas-opt.mp3',
-      './audio/last-christmas-opt.mp3',
     ],
     tempoMs: 275,
     sleighBell: true,
