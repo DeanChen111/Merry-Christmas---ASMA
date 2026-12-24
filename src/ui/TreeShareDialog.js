@@ -4,12 +4,49 @@ import {
 import { renderTreeSharePoster } from './TreeSharePoster.js';
 
 const SHARER_NAME_KEY = 'galaxy_tree_sharer_name';
+const SUPPORT_QR_URL = './images/support-alipay.jpg';
+const UPLOAD_QR_DURATION_MS = 5000;
+const UPLOAD_NOTICE_DURATION_MS = 4000;
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
   if (text) node.textContent = text;
   if (className) node.className = className;
   return node;
+}
+
+function createSupportNoticeSection() {
+  const supportSection = element('section', '', 'tree-share-notice');
+  const usage = element('p');
+  usage.append(
+    '该网站使用者已超 ',
+    element('strong', '3000 人以上', 'tree-share-notice-accent'),
+    '。如果这份作品给您带来了温暖，制作不易，你的支持是我最大的动力！',
+  );
+
+  const support = element('p', '如果这个作品给你或重要的人带去了冬日里的浪漫与快乐，欢迎稍微支持一下我的作品，感谢使用！');
+
+  const tip = element('p');
+  tip.append(
+    '您可截图用支付宝扫下面的码支付 ',
+    element('strong', '1 元、2 元、5 元', 'tree-share-notice-accent'),
+    '。感谢您的支持。',
+  );
+
+  const qr = element('img', '', 'tree-share-support-qr');
+  qr.src = SUPPORT_QR_URL;
+  qr.alt = '支付宝赞赏二维码';
+  qr.loading = 'eager';
+  qr.decoding = 'sync';
+
+  supportSection.append(
+    element('strong', '作者：资源告急', 'tree-share-notice-title'),
+    usage,
+    support,
+    tip,
+    qr,
+  );
+  return supportSection;
 }
 
 function createUploadNoticeCard() {
@@ -20,8 +57,10 @@ function createUploadNoticeCard() {
   const progress = element('span', '正在准备上传…', 'tree-share-uploading-progress');
   head.append(spinner, progress);
 
-  const notice = element('section', '', 'tree-share-notice');
-  notice.append(
+  const supportSection = createSupportNoticeSection();
+
+  const openSourceSection = element('section', '', 'tree-share-notice hidden');
+  openSourceSection.append(
     element('strong', '开源说明与版权声明', 'tree-share-notice-title'),
     element('p', '欢迎大家体验和使用本开源项目！如果喜欢这个项目，欢迎点一个 Star ⭐ 支持一下！'),
   );
@@ -38,10 +77,38 @@ function createUploadNoticeCard() {
     element('strong', '原创声明：', 'tree-share-notice-accent'),
     '本项目代码与视觉/交互设计均为个人倾心打造。如需基于本项目进行二次创作、转载、视频展示或用于其他场景，请务必明确标注原创来源与作者信息（本 GitHub 仓库及抖音号 Vvxxx1223）；未经授权严禁抹除署名、倒卖或违规商用，侵权必究。',
   );
+  openSourceSection.append(tutorial, copyright);
 
-  notice.append(tutorial, copyright);
-  card.append(head, notice);
-  return { card, progress };
+  card.append(head, supportSection, openSourceSection);
+
+  let timerId = 0;
+  let disposed = false;
+  let showcaseResolved = false;
+  let resolveShowcase;
+  const minShowcaseDone = new Promise((resolve) => { resolveShowcase = resolve; });
+  const finishShowcase = () => {
+    if (showcaseResolved) return;
+    showcaseResolved = true;
+    resolveShowcase();
+  };
+
+  timerId = setTimeout(() => {
+    if (disposed) return;
+    supportSection.classList.add('hidden');
+    openSourceSection.classList.remove('hidden');
+    timerId = setTimeout(() => {
+      if (disposed) return;
+      finishShowcase();
+    }, UPLOAD_NOTICE_DURATION_MS);
+  }, UPLOAD_QR_DURATION_MS);
+
+  const dispose = () => {
+    disposed = true;
+    clearTimeout(timerId);
+    finishShowcase();
+  };
+
+  return { card, progress, minShowcaseDone, dispose };
 }
 
 function button(text, onClick, className = 'tool-btn') {
@@ -147,6 +214,9 @@ export class TreeShareDialog {
       this.open('管理分享');
       this.manage();
     });
+    document.getElementById('btn-support-qr')?.addEventListener('click', () => {
+      this.showSupportQr();
+    });
   }
 
   open(title) {
@@ -156,8 +226,17 @@ export class TreeShareDialog {
     if (!this.dialog.open) this.dialog.showModal();
   }
 
+  showSupportQr() {
+    this.open('赞赏二维码');
+    this.content.append(createSupportNoticeSection());
+  }
+
   selectPhotos() {
     this.open('分享圣诞树');
+    if (typeof Image === 'function') {
+      const qr = new Image();
+      qr.src = SUPPORT_QR_URL;
+    }
     const tree = this.getTree();
     const note = element('p', '当前主题、祝福语和选中的照片（可选）将一起生成分享海报。拿到链接或二维码的人都能查看。', 'photo-modal-tip');
     const sharerField = element('label', '', 'blessing-field');
@@ -192,7 +271,7 @@ export class TreeShareDialog {
       saveSharerName(sharerName);
       submit.disabled = this.closeButton.disabled = sharerInput.disabled = true;
       choices.forEach((choice) => { choice.disabled = true; });
-      const { card, progress } = createUploadNoticeCard();
+      const { card, progress, minShowcaseDone, dispose } = createUploadNoticeCard();
       form.classList.add('hidden');
       this.content.append(card);
       this.status.textContent = '';
@@ -201,6 +280,8 @@ export class TreeShareDialog {
         const id = await createTreeShare({ ...tree, photos }, {
           onProgress: (message) => { progress.textContent = message; },
         });
+        progress.textContent = '分享已就绪，即将展示海报…';
+        await minShowcaseDone;
         await this.showLink(id, {
           greeting: tree.greeting,
           blessing: tree.blessing,
@@ -214,6 +295,7 @@ export class TreeShareDialog {
         form.classList.remove('hidden');
         this.status.textContent = error.message;
       } finally {
+        dispose();
         this.closeButton.disabled = sharerInput.disabled = false;
         choices.forEach((choice) => { choice.disabled = false; });
         submit.disabled = false;
