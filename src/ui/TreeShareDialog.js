@@ -29,7 +29,7 @@ function createSupportNoticeSection() {
   const tip = element('p');
   tip.append(
     '您可截图用支付宝扫下面的码支付 ',
-    element('strong', '1 元、2 元、5 元', 'tree-share-notice-accent'),
+    element('strong', '任意你想支付的金额', 'tree-share-notice-accent'),
     '。感谢您的支持。',
   );
 
