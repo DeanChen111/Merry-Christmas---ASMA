@@ -57,6 +57,14 @@ export class SoundEngine {
     this._trackBaseVolume = 0.82;
     this._audioTrackFailed = new Set();
     this._audioPlaySeq = 0;
+    this._audioStallTimer = 0;
+
+    if (this.enabled && !this._isIOS() && this._shouldUseAudioTrack(this.currentTrack)) {
+      try {
+        const el = this._ensureTrackAudio(this._getTrackAudioUrls(this.currentTrack)[0]);
+        el.load?.();
+      } catch {}
+    }
   }
 
   get isPlaying() {
@@ -373,12 +381,31 @@ export class SoundEngine {
     src.stop(now + duration + 0.01);
   }
 
+  _getTrackAudioUrls(track) {
+    const raw = Array.isArray(track?.audioUrls)
+      ? track.audioUrls
+      : track?.audioUrl
+        ? [track.audioUrl]
+        : [];
+    const filtered = raw.filter((url) => typeof url === 'string' && url && !this._audioTrackFailed.has(url));
+    const host = globalThis.location?.hostname || '';
+    if (host === '127.0.0.1' || host === 'localhost') {
+      const local = filtered.filter((url) => url.startsWith('./') || url.startsWith('/'));
+      const remote = filtered.filter((url) => !(url.startsWith('./') || url.startsWith('/')));
+      return [...local, ...remote];
+    }
+    return filtered;
+  }
+
   _shouldUseAudioTrack(track) {
-    return Boolean(
-      track?.audioUrl &&
-      typeof globalThis.Audio === 'function' &&
-      !this._audioTrackFailed.has(track.audioUrl)
-    );
+    return typeof globalThis.Audio === 'function' && this._getTrackAudioUrls(track).length > 0;
+  }
+
+  _clearAudioStallTimer() {
+    if (this._audioStallTimer) {
+      globalThis.clearTimeout(this._audioStallTimer);
+      this._audioStallTimer = 0;
+    }
   }
 
   _ensureTrackAudio(url) {
@@ -395,12 +422,22 @@ export class SoundEngine {
     el.volume = this._trackBaseVolume;
     el.setAttribute?.('playsinline', '');
     el.setAttribute?.('webkit-playsinline', '');
+    const clearStall = () => {
+      if (this._trackAudioUrl === url) this._clearAudioStallTimer();
+    };
+    el.addEventListener?.('playing', clearStall);
+    el.addEventListener?.('canplay', clearStall);
     el.addEventListener?.('error', () => {
       if (this._trackAudioUrl !== url) return;
+      this._clearAudioStallTimer();
       this._audioTrackFailed.add(url);
       if (this._trackAudioPlaying) {
         this._trackAudioPlaying = false;
-        this._startSynthPlayback(this.currentTrack);
+        if (this._getTrackAudioUrls(this.currentTrack).length > 0) {
+          this._startAudioTrack(this.currentTrack);
+        } else {
+          this._startSynthPlayback(this.currentTrack);
+        }
       }
     });
     this._trackAudio = el;
@@ -408,7 +445,9 @@ export class SoundEngine {
     return el;
   }
 
-  _primeTrackAudio(url) {
+  _primeTrackAudio(track) {
+    const url = this._getTrackAudioUrls(track)[0];
+    if (!url) return;
     try {
       const el = this._ensureTrackAudio(url);
       el.muted = true;
@@ -441,13 +480,27 @@ export class SoundEngine {
   _startAudioTrack(track) {
     this.stopMusicPlayback();
     if (!this.enabled || !this.readyToPlay || this.suspendedByPage) return Promise.resolve(false);
-    const el = this._ensureTrackAudio(track.audioUrl);
+    const urls = this._getTrackAudioUrls(track);
+    if (!urls.length) return Promise.resolve(false);
+    const url = urls[0];
+    const el = this._ensureTrackAudio(url);
     const seq = ++this._audioPlaySeq;
     try {
       el.muted = false;
       el.volume = this._trackBaseVolume;
       const playPromise = el.play?.();
       this._trackAudioPlaying = true;
+      this._clearAudioStallTimer();
+      if (urls.length > 1 && typeof el.readyState === 'number' && el.readyState < 2) {
+        this._audioStallTimer = globalThis.setTimeout(() => {
+          this._audioStallTimer = 0;
+          if (seq === this._audioPlaySeq && this._trackAudioPlaying && el.readyState < 2) {
+            this._audioTrackFailed.add(url);
+            this._trackAudioPlaying = false;
+            this._startAudioTrack(track);
+          }
+        }, 6000);
+      }
       this._scheduleFireworkPreload();
       this._emitChange();
 
@@ -456,13 +509,17 @@ export class SoundEngine {
           () => seq === this._audioPlaySeq && this._trackAudioPlaying,
           (err) => {
             if (seq !== this._audioPlaySeq) return false;
+            this._clearAudioStallTimer();
             this._trackAudioPlaying = false;
             const name = err?.name || '';
             if (name === 'NotAllowedError' || name === 'AbortError') {
               this._emitChange();
               return false;
             }
-            this._audioTrackFailed.add(track.audioUrl);
+            this._audioTrackFailed.add(url);
+            if (this._getTrackAudioUrls(track).length > 0) {
+              return this._startAudioTrack(track);
+            }
             if (this.enabled && this.readyToPlay && !this.suspendedByPage && this.ctx?.state === 'running') {
               this._startSynthPlayback(track);
             } else {
@@ -474,8 +531,12 @@ export class SoundEngine {
       }
       return Promise.resolve(true);
     } catch {
+      this._clearAudioStallTimer();
       this._trackAudioPlaying = false;
-      this._audioTrackFailed.add(track.audioUrl);
+      this._audioTrackFailed.add(url);
+      if (this._getTrackAudioUrls(track).length > 0) {
+        return this._startAudioTrack(track);
+      }
       if (this.ctx?.state === 'running') {
         this._startSynthPlayback(track);
       } else {
@@ -532,6 +593,7 @@ export class SoundEngine {
       globalThis.clearInterval(this.musicTimer);
       this.musicTimer = 0;
     }
+    this._clearAudioStallTimer();
     const wasAudioPlaying = this._trackAudioPlaying;
     this._audioPlaySeq++;
     this._trackAudioPlaying = false;
@@ -682,7 +744,7 @@ export class SoundEngine {
       if (this.readyToPlay) {
         audioPromise = this._startAudioTrack(track);
       } else if (fromGesture) {
-        this._primeTrackAudio(track.audioUrl);
+        this._primeTrackAudio(track);
       }
     }
 

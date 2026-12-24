@@ -567,7 +567,9 @@ test('iOS unlock configures playback audioSession, resumes interrupted state, an
   assert.equal(await engineB.unlock({ fromGesture: true }), true);
   assert.ok(htmlPlays.length >= 2);
   const silentWavPlay = htmlPlays.find((el) => /^data:audio\/wav;base64,/.test(el.src));
-  const mp3Play = htmlPlays.find((el) => el.src === './audio/last-christmas.mp3');
+  const mp3Play = htmlPlays.find(
+    (el) => el.src === 'https://cdn.jsdelivr.net/gh/zwxll/galaxy-christmas-tree@main/public/audio/last-christmas-opt.mp3'
+  );
   assert.ok(silentWavPlay);
   assert.equal(silentWavPlay.playsInline, true);
   assert.ok(mp3Play);
@@ -627,7 +629,10 @@ test('SoundEngine streams default Last Christmas MP3, handles pause/resume/duck/
   assert.equal(engine.isPlaying, false);
   assert.equal(engine.isPendingUnlock, true);
   assert.equal(created.length, 1);
-  assert.equal(created[0].src, './audio/last-christmas.mp3');
+  assert.equal(
+    created[0].src,
+    'https://cdn.jsdelivr.net/gh/zwxll/galaxy-christmas-tree@main/public/audio/last-christmas-opt.mp3'
+  );
   assert.equal(created[0].loop, true);
   assert.equal(created[0].playsInline, true);
 
@@ -668,4 +673,53 @@ test('SoundEngine streams default Last Christmas MP3, handles pause/resume/duck/
   assert.equal(engine.musicTimer, 0);
   assert.equal(engine.isPlaying, true);
   assert.ok(created[0].playCalls >= 5);
+});
+
+test('SoundEngine falls back from jsDelivr CDN to fastly mirror, local GitHub Pages MP3, and finally synth', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const log = { instances: [], oscillators: [], filters: [], buffersStarted: 0, resumes: 0, suspends: 0 };
+  globalThis.AudioContext = createFakeAudioContextClass(log);
+
+  const triedUrls = [];
+  globalThis.Audio = class FailingTrackAudio {
+    constructor(src) {
+      this.src = src;
+      this.loop = false;
+      this.preload = '';
+      this.playsInline = false;
+      this.volume = 1;
+      this.currentTime = 0;
+      this.readyState = 0;
+      this.listeners = new Map();
+      triedUrls.push(src);
+    }
+    setAttribute() {}
+    addEventListener(type, fn) {
+      this.listeners.set(type, fn);
+    }
+    play() {
+      const err = new Error('Network error');
+      err.name = 'NotSupportedError';
+      return Promise.reject(err);
+    }
+    pause() {}
+  };
+  t.after(() => {
+    delete globalThis.AudioContext;
+    delete globalThis.Audio;
+  });
+
+  const engine = new SoundEngine();
+  t.after(() => engine.dispose());
+
+  await engine.unlock({ fromGesture: true });
+
+  assert.deepEqual(triedUrls, [
+    'https://cdn.jsdelivr.net/gh/zwxll/galaxy-christmas-tree@main/public/audio/last-christmas-opt.mp3',
+    'https://fastly.jsdelivr.net/gh/zwxll/galaxy-christmas-tree@main/public/audio/last-christmas-opt.mp3',
+    './audio/last-christmas-opt.mp3',
+  ]);
+  // After all 3 MP3 sources fail, automatically falls back to Web Audio synth
+  assert.ok(engine.musicTimer !== 0);
+  assert.equal(engine.isPlaying, true);
 });
